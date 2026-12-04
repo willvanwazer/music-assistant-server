@@ -25,10 +25,12 @@ from music_assistant_models.enums import (
     ProviderType,
 )
 from music_assistant_models.errors import MediaNotFoundError, MusicAssistantError
-from music_assistant_models.media_items import BrowseFolder
+from music_assistant_models.media_items import BrowseFolder, ItemMapping, Track
+from music_assistant_models.unique_list import UniqueList
 
 from music_assistant.constants import (
     CONF_LANGUAGE,
+    CUSTOM_DATA_TRACK_URI,
     DB_TABLE_ALBUM_ARTISTS,
     DB_TABLE_ALBUMS,
     DB_TABLE_ARTISTS,
@@ -49,6 +51,7 @@ from music_assistant.helpers.compare import (
 from music_assistant.helpers.images import cleanup_thumb_cache
 from music_assistant.helpers.lyrics import extract_lrc_lyrics, normalize_lrc_lyrics
 from music_assistant.helpers.throttle_retry import Throttler
+from music_assistant.helpers.uri import BUILTIN_URL_SCHEMES
 from music_assistant.helpers.util import try_parse_int
 from music_assistant.models.core_controller import CoreController
 from music_assistant.models.music_provider import MusicProvider
@@ -82,13 +85,18 @@ if TYPE_CHECKING:
         MediaItemType,
         Playlist,
         Podcast,
-        Track,
     )
+    from music_assistant_models.player import PlayerMedia
 
     from music_assistant import MusicAssistant
     from music_assistant.controllers.music.media.base import MediaControllerBase
     from music_assistant.helpers.json import SerializableType
     from music_assistant.models.metadata_provider import MetadataProvider
+
+
+# Stands in as the provider of a track that is only known by what a player shows of it,
+# and matches no provider on purpose: such a track has nowhere to be fetched from.
+_PLAYER_MEDIA_PROVIDER = "player_media"
 
 
 class MetaDataController(
@@ -339,6 +347,23 @@ class MetaDataController(
         # promoting LRC formatted text stored in the plain lyrics tag
         return lyrics, normalize_lrc_lyrics(lrc_lyrics or extract_lrc_lyrics(lyrics))
 
+    @api_command("metadata/get_player_lyrics", required_scope=Scope.LIBRARY_READ)
+    async def get_player_lyrics(self, player_id: str) -> tuple[str | None, str | None]:
+        """
+        Get lyrics for the track a player is playing, whatever it is playing it from.
+
+        Covers what a queue item cannot: a source outside Music Assistant, such as
+        Spotify Connect, of which only the playing track's name and uri are known.
+        Returns a tuple of (lyrics, lrc_lyrics) if found.
+
+        :param player_id: The player to look up the playing track of.
+        """
+        player = self.mass.players.get_player(player_id)
+        media = player.state.current_media if player else None
+        if media is None or (track := await self._track_for_player_media(media)) is None:
+            return None, None
+        return await self.get_track_lyrics(track)
+
     async def get_diagnostics(self) -> dict[str, SerializableType] | None:
         """Return diagnostics info for this controller to include in diagnostics reports."""
         if not self._corrupt_metadata_rows:
@@ -386,6 +411,53 @@ class MetaDataController(
             if metadata and (metadata.lyrics or metadata.lrc_lyrics):
                 return metadata.lyrics, metadata.lrc_lyrics
         return None, None
+
+    async def _track_for_player_media(self, media: PlayerMedia) -> Track | None:
+        """
+        Return the track a player's current media stands for, or None if it is not one.
+
+        :param media: What the player reports it is playing.
+        """
+        track_uri = (media.custom_data or {}).get(CUSTOM_DATA_TRACK_URI)
+        candidates = [track_uri]
+        if media.media_type == MediaType.TRACK:
+            candidates.append(media.uri)
+        for uri in candidates:
+            # a plain address would be opened and read as a file by the builtin provider
+            if not isinstance(uri, str) or uri.startswith(BUILTIN_URL_SCHEMES):
+                continue
+            try:
+                item = await self.mass.music.get_item_by_uri(uri)
+            except MusicAssistantError:
+                continue
+            # the source named what it plays, and it is something else (a podcast episode)
+            return item if isinstance(item, Track) else None
+
+        # nothing a provider could resolve: describe the track by what the player shows
+        title, artist = media.title, media.artist
+        if title and not artist and " - " in title:
+            # a radio station reports the artist and title as one line
+            artist, title = title.split(" - ", 1)
+        if not title or not artist:
+            return None
+        return Track(
+            item_id=media.uri,
+            provider=_PLAYER_MEDIA_PROVIDER,
+            # strip a station's own additions to the title (such as from Radio Paradise)
+            name=title.split(" | ")[0].strip(),
+            provider_mappings=set(),
+            duration=media.duration or 0,
+            artists=UniqueList(
+                [
+                    ItemMapping(
+                        media_type=MediaType.ARTIST,
+                        item_id=artist.strip(),
+                        provider=_PLAYER_MEDIA_PROVIDER,
+                        name=artist.strip(),
+                    )
+                ]
+            ),
+        )
 
     def _register_maintenance_tasks(self) -> None:
         """Register the recurring metadata maintenance background tasks."""

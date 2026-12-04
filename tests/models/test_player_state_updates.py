@@ -27,6 +27,7 @@ from music_assistant_models.queue_item import QueueItem
 from music_assistant_models.streamdetails import StreamDetails, StreamMetadata
 
 import music_assistant.models.player as player_module
+from music_assistant.constants import CUSTOM_DATA_TRACK_URI
 from music_assistant.controllers.players.audio_sources import AudioSourceSession
 from tests.common import MockPlayer, MockProvider
 
@@ -599,6 +600,24 @@ class TestLiveSourcePosition:
         assert media.source_id == "player_1"
         # no queue item: this is not playing out of a queue
         assert media.queue_item_id is None
+        # and no track named, as this source reported none
+        assert media.custom_data is None
+
+    def test_the_track_the_source_names_reaches_the_client(self, mock_mass: MagicMock) -> None:
+        """The uri of the playing track is published next to the source's own uri."""
+        player = self._player_with_source(
+            mock_mass, metadata_elapsed_time=12, metadata_last_updated=time.time()
+        )
+        session = mock_mass.players.get_audio_source_session.return_value
+        session.stream_metadata.uri = "spotify:track:abc"
+        # as a metadata update from the source does
+        player.mark_state_dirty()
+        player.update_state(signal_event=False)
+
+        media = player.state.current_media
+        assert media is not None
+        assert media.uri == "test_instance://audio_source/main"
+        assert media.custom_data == {CUSTOM_DATA_TRACK_URI: "spotify:track:abc"}
 
 
 class TestLiveSourceAudioDetails:

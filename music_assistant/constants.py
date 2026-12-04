@@ -1058,6 +1058,10 @@ DEFAULT_PROVIDERS: Final[set[tuple[str, bool]]] = {
 # what a real pause is given before we stop presenting the source as resumable.
 EXTERNAL_PAUSE_IDLE_TIMEOUT: Final[int] = 60
 
+# Key in PlayerMedia.custom_data under which an external source names the track it is
+# playing, as a uri a music provider can resolve (the media's own uri is the source's).
+CUSTOM_DATA_TRACK_URI: Final[str] = "track_uri"
+
 EXTERNAL_SOURCES: Final[set[str]] = {
     # list of sources that are definitely considered "external"
     # values are matched case-insensitive against the player's active_source

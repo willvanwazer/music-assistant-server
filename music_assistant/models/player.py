@@ -66,6 +66,7 @@ from music_assistant.constants import (
     CONF_SAMPLE_RATES,
     CONF_UNDERLYING_PLAYER_ID,
     CONF_VOLUME_CONTROL,
+    CUSTOM_DATA_TRACK_URI,
     EXTERNAL_SOURCES,
     PLAYER_CONTROL_PROTOCOL,
     PROTOCOL_FEATURES,
@@ -3132,6 +3133,11 @@ class Player(ABC):
             image_url=image_url,
             palette=self._resolved_palette(image_url),
             duration=metadata.duration if metadata else None,
+            # the uri above is the source's: the track it plays is named here, which is
+            # what lets a client look the track up (lyrics) without a queue item
+            custom_data=(
+                {CUSTOM_DATA_TRACK_URI: metadata.uri} if metadata and metadata.uri else None
+            ),
             # the owner of the session, which is what its stream url is keyed on
             source_id=session.player_id,
             # carried so this object can be handed back to the player and still
