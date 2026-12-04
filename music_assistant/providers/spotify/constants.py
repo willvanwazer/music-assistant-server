@@ -86,3 +86,16 @@ SCOPE = [
 
 # Other Constants
 LIKED_SONGS_FAKE_PLAYLIST_ID_PREFIX = "liked_songs"
+
+# Transport commands of the Web API's player, as (http method, endpoint). They act on
+# the device the account is playing on, which need not be one of ours.
+PLAYBACK_COMMANDS: dict[str, tuple[str, str]] = {
+    "play": ("put", "me/player/play"),
+    "pause": ("put", "me/player/pause"),
+    "next": ("post", "me/player/next"),
+    "previous": ("post", "me/player/previous"),
+    "seek": ("put", "me/player/seek"),
+    "volume": ("put", "me/player/volume"),
+    "shuffle": ("put", "me/player/shuffle"),
+    "repeat": ("put", "me/player/repeat"),
+}

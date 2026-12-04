@@ -1,0 +1,12 @@
+{
+  "type": "player",
+  "domain": "spotify_session",
+  "stage": "experimental",
+  "name": "Spotify Session",
+  "description": "Shows what your Spotify account is playing on a device outside Music Assistant, such as a phone or a computer, as a room of its own.",
+  "codeowners": ["@willvanwazer"],
+  "requirements": [],
+  "multi_instance": false,
+  "builtin": true,
+  "depends_on": "spotify"
+}

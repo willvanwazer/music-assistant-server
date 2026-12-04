@@ -89,6 +89,7 @@ from .constants import (
     CONF_SYNC_PODCAST_PROGRESS,
     CREDENTIALS_FILE,
     LIKED_SONGS_FAKE_PLAYLIST_ID_PREFIX,
+    PLAYBACK_COMMANDS,
     SOLOIST_DATA_DIR_NAME,
 )
 from .favorites import CONF_SYNC_FAVORITES, FavoritesSync
@@ -1127,6 +1128,33 @@ class SpotifyProvider(MusicProvider):
                 ):
                     yield chunk
 
+    async def get_playback_state(self) -> dict[str, Any] | None:
+        """
+        Return what the account is playing right now, and on which of its devices.
+
+        The answer is Spotify's own player object. None when no device is active.
+        """
+        state = await self._get_data("me/player", additional_types="track,episode")
+        return state or None
+
+    async def control_playback(
+        self, command: str, device_id: str | None = None, **params: str | int
+    ) -> None:
+        """
+        Send a transport command to the device the account is playing on.
+
+        :param command: One of the keys of PLAYBACK_COMMANDS.
+        :param device_id: The device to address; the active one when omitted.
+        :param params: The command's own parameters, as Spotify names them.
+        """
+        method, endpoint = PLAYBACK_COMMANDS[command]
+        if device_id:
+            params["device_id"] = device_id
+        if method == "put":
+            await self._put_data(endpoint, **params)
+        else:
+            await self._post_data(endpoint, want_result=False, **params)
+
     @lock
     async def login(self, force_refresh: bool = False) -> dict[str, Any]:
         """
@@ -1843,6 +1871,9 @@ class SpotifyProvider(MusicProvider):
                 raise MediaNotFoundError(f"{endpoint} not found")
 
             response.raise_for_status()
+            if response.status == 204:
+                # nothing to report, which is how an idle player is answered
+                return {}
             result: dict[str, Any] = await response.json(loads=json_loads)
             if isinstance(result, dict) and (etag := response.headers.get("ETag")):
                 result["etag"] = etag
