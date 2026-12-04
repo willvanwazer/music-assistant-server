@@ -96,7 +96,7 @@ def _make_player(items: list[QueueItem], current_index: int = 0) -> tuple[SonosP
     player.cloud_queue_id = QUEUE_ID
     player.cloud_queue_version = 1.0
     player.cloud_queue_item_generation = 0
-    player._announcement_media = None
+    player._single_item_media = None
     return player, queues
 
 
@@ -214,7 +214,7 @@ async def test_unavailable_items_are_left_out() -> None:
 async def test_announcement_is_served_as_a_single_item_queue() -> None:
     """Test an announcement is the only item in the window while it plays."""
     player, _ = _make_player([_make_queue_item("track0")])
-    player._announcement_media = PlayerMedia(
+    player._single_item_media = PlayerMedia(
         uri="http://announcement", media_type=MediaType.ANNOUNCEMENT, queue_item_id="announcement"
     )
 
@@ -223,6 +223,95 @@ async def test_announcement_is_served_as_a_single_item_queue() -> None:
     assert [x.queue_item_id for x in window.items] == ["announcement"]
     assert window.includes_beginning is True
     assert window.includes_end is True
+
+
+async def test_a_groups_lossless_stream_is_loaded_as_a_single_item_queue() -> None:
+    """Test a group's FLAC stream plays as one long track, the only way the speaker takes FLAC."""
+    player, _ = _make_player([_make_queue_item("track0")])
+    client = MagicMock()
+    client.player.is_passive = False
+    client.player.group.play_cloud_queue = AsyncMock()
+    client.player.group.play_stream_url = AsyncMock()
+    player.client = client
+    media = PlayerMedia(
+        uri="http://ma:8097/ugp/ugp_house.flac?player_id=sonos_player",
+        media_type=MediaType.FLOW_STREAM,
+        title="Whole House",
+    )
+
+    await player.play_media(media)
+
+    client.player.group.play_stream_url.assert_not_awaited()
+    load = client.player.group.play_cloud_queue.await_args
+    assert load.kwargs["item_id"] == player.wire_item_id("group_stream")
+    # a stream without an end, so it is given a length a session will not reach
+    assert media.duration == 24 * 60 * 60
+    # the queue the speaker played before is not the one it is told about any more
+    assert player.cloud_queue_id is None
+    window = await player.build_cloud_queue_window("group_stream")
+    assert window.items == [media]
+    assert window.includes_end is True
+
+
+async def test_a_groups_lossy_stream_is_still_played_as_a_stream() -> None:
+    """Test only a lossless group stream needs the queue: MP3 plays without a duration."""
+    player, _ = _make_player([_make_queue_item("track0")])
+    client = MagicMock()
+    client.player.is_passive = False
+    client.player.group.play_cloud_queue = AsyncMock()
+    client.player.group.play_stream_url = AsyncMock()
+    player.client = client
+    player._provider = MagicMock()
+    player._provider.mass = player.mass
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SonosPlayer, "flow_mode", property(lambda _self: True))
+        await player.play_media(
+            PlayerMedia(
+                uri="http://ma:8097/ugp/ugp_house.mp3?player_id=sonos_player",
+                media_type=MediaType.FLOW_STREAM,
+            )
+        )
+
+    client.player.group.play_cloud_queue.assert_not_awaited()
+    client.player.group.play_stream_url.assert_awaited_once()
+    assert player._single_item_media is None
+
+
+async def test_a_refused_group_stream_leaves_no_queue_described() -> None:
+    """Test a group stream the speaker never accepted is not served as its queue afterwards."""
+    player, _ = _make_player([_make_queue_item("track0")])
+    client = MagicMock()
+    client.player.is_passive = False
+    client.player.group.play_cloud_queue = AsyncMock(side_effect=FailedCommand("no can do"))
+    player.client = client
+
+    with pytest.raises(FailedCommand):
+        await player.play_media(
+            PlayerMedia(
+                uri="http://ma:8097/ugp/ugp_house.flac",
+                media_type=MediaType.FLOW_STREAM,
+            )
+        )
+
+    assert player._single_item_media is None
+    assert (await player.build_cloud_queue_window(None)).items == []
+
+
+def test_a_queue_item_is_typed_by_its_path_not_its_query() -> None:
+    """Test a stream address carrying a query still gets the content type of its extension."""
+    player, _ = _make_player([_make_queue_item("track0")])
+    provider = _make_provider()
+    media = PlayerMedia(
+        uri="http://ma:8097/ugp/ugp_house.flac?player_id=sonos.player",
+        media_type=MediaType.FLOW_STREAM,
+        queue_item_id="group_stream",
+    )
+
+    item = provider._parse_sonos_queue_item(player, media, 7)
+
+    assert item["track"]["contentType"] == "audio/flac"
+    assert item["id"] == "group_stream@7"
 
 
 async def test_window_is_empty_without_a_queue() -> None:
@@ -277,14 +366,14 @@ async def test_stop_forgets_the_cloud_queue() -> None:
     player.client = client
     player.mark_stop_called = MagicMock()  # type: ignore[misc, method-assign]
     player.update_state = MagicMock()  # type: ignore[misc, method-assign]
-    player._announcement_media = PlayerMedia(
+    player._single_item_media = PlayerMedia(
         uri="http://announcement", media_type=MediaType.ANNOUNCEMENT
     )
 
     await player.stop()
 
     assert player.cloud_queue_id is None
-    assert player._announcement_media is None
+    assert player._single_item_media is None
 
 
 async def test_refresh_survives_a_session_the_speaker_forgot() -> None:

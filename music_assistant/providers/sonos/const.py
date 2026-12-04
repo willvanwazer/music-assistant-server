@@ -88,3 +88,9 @@ NON_HIRES_MODELS = (
 # sizes are never exceeded.
 PREVIOUS_ITEMS = 1
 UPCOMING_ITEMS = 10
+
+# A universal group's lossless stream has no end, while the speaker plays FLAC only as a
+# track of a known length. It is loaded as one queue item of this many seconds, which a
+# session is not expected to outlast.
+GROUP_STREAM_DURATION = 24 * 60 * 60
+GROUP_STREAM_ITEM_ID = "group_stream"

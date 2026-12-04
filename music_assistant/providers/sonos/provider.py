@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlparse
 
 from aiohttp import web
 from aiohttp.client_exceptions import ClientError
@@ -441,7 +442,8 @@ class SonosPlayerProvider(PlayerProvider):
             "track": {
                 "type": "track",
                 "mediaUrl": media.uri,
-                "contentType": get_mime_type(media.uri.split(".")[-1]),
+                # by the path alone: a stream address may carry a query
+                "contentType": get_mime_type(urlparse(media.uri).path.rsplit(".", 1)[-1]),
                 "service": {"name": "Music Assistant", "id": "mass"},
                 "name": media.title,
                 "imageUrl": media.image_url,

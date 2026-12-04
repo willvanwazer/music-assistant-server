@@ -42,6 +42,8 @@ from music_assistant.constants import (
 from music_assistant.helpers.util import is_valid_mac_address
 from music_assistant.models.player import Player
 from music_assistant.providers.sonos.const import (
+    GROUP_STREAM_DURATION,
+    GROUP_STREAM_ITEM_ID,
     NON_HIRES_MODELS,
     PLAYBACK_STATE_MAP,
     PLAYER_SOURCE_MAP,
@@ -119,7 +121,7 @@ class SonosPlayer(Player):
         self.cloud_queue_item_generation = time.time_ns()
         # failures already logged, so the speaker's resends are not logged again
         self.reported_playback_errors: deque[str] = deque(maxlen=REPORTED_ERROR_HISTORY)
-        self._announcement_media: PlayerMedia | None = None
+        self._single_item_media: PlayerMedia | None = None
 
     @property
     def coordinates_announcement_start(self) -> bool:
@@ -298,7 +300,7 @@ class SonosPlayer(Player):
             return
         await self.group_controller.stop()
         self.cloud_queue_id = None
-        self._announcement_media = None
+        self._single_item_media = None
         self.update_state()
 
     async def pause(self) -> None:
@@ -385,7 +387,7 @@ class SonosPlayer(Player):
         self.group_controller.active_session_id = None
         # what is playing stays described until its replacement is loaded below: there are
         # awaits in between, and an empty window served in that gap stops the current queue
-        self._announcement_media = None
+        self._single_item_media = None
         self.cloud_queue_item_generation += 1
         self.bump_cloud_queue_version()
 
@@ -394,18 +396,17 @@ class SonosPlayer(Player):
             # as duration less radio streams and will retry/loop them.
             media.duration = await self.mass.streams.get_announcement_duration(media)
             media.queue_item_id = "announcement"
-            self._announcement_media = media
-            cloud_queue_url = f"{self.mass.streams.base_url}/sonos_queue/{self.player_id}/v2.3/"
-            try:
-                await self.group_controller.play_cloud_queue(
-                    cloud_queue_url,
-                    item_id=self.wire_item_id(media.queue_item_id),
-                )
-            except Exception:
-                # the speaker never got the queue, so describing one is worse than
-                # admitting there is none - its session was reset above either way
-                self._announcement_media = None
-                raise
+            await self._play_single_item_queue(media)
+            return
+
+        if self._is_lossless_group_stream(media):
+            # The speaker plays FLAC as a track with a duration only, never as a
+            # duration-less stream, and a universal group serves the one format it is
+            # set to. So its lossless stream is loaded as a queue of one long item.
+            media.duration = GROUP_STREAM_DURATION
+            media.queue_item_id = GROUP_STREAM_ITEM_ID
+            self.cloud_queue_id = None
+            await self._play_single_item_queue(media)
             return
 
         if not self.flow_mode and media.source_id and media.queue_item_id:
@@ -476,7 +477,7 @@ class SonosPlayer(Player):
         """
         # whatever the source turns out to be, it is not the cloud queue any more
         self.cloud_queue_id = None
-        self._announcement_media = None
+        self._single_item_media = None
         if source == SOURCE_LINE_IN:
             await self.group_controller.load_line_in(play_on_completion=True)
         elif source == SOURCE_TV:
@@ -580,10 +581,10 @@ class SonosPlayer(Player):
             fewer than we would otherwise serve.
         :param max_upcoming: Ceiling on the items after the centre, same.
         """
-        if self._announcement_media is not None:
-            # an announcement is a queue of exactly one item
+        if self._single_item_media is not None:
+            # an announcement or a group's lossless stream: a queue of exactly one item
             return SonosQueueWindow(
-                items=[self._announcement_media], includes_beginning=True, includes_end=True
+                items=[self._single_item_media], includes_beginning=True, includes_end=True
             )
         queue_id = self.cloud_queue_id
         if not queue_id or not (queue := self.mass.player_queues.get(queue_id)):
@@ -1042,6 +1043,37 @@ class SonosPlayer(Player):
             error["errorCode"],
             error.get("reason", "no reason given"),
         )
+
+    async def _play_single_item_queue(self, media: PlayerMedia) -> None:
+        """
+        Load the media on the speaker as a cloud queue of that one item.
+
+        :param media: The item to play, with its duration and queue item id set.
+        """
+        self._single_item_media = media
+        cloud_queue_url = f"{self.mass.streams.base_url}/sonos_queue/{self.player_id}/v2.3/"
+        try:
+            await self.group_controller.play_cloud_queue(
+                cloud_queue_url,
+                item_id=self.wire_item_id(media.queue_item_id),
+            )
+        except Exception:
+            # the speaker never got the queue, so describing one is worse than
+            # admitting there is none - its session was reset above either way
+            self._single_item_media = None
+            raise
+
+    @staticmethod
+    def _is_lossless_group_stream(media: PlayerMedia) -> bool:
+        """
+        Return whether the media is a universal group's stream in a lossless format.
+
+        :param media: The media the player was asked to play.
+        """
+        if media.media_type != MediaType.FLOW_STREAM:
+            return False
+        path = urlparse(media.uri).path
+        return "/ugp/" in path and path.endswith(".flac")
 
     async def _player_media_for_speaker(self, queue_item: QueueItem) -> PlayerMedia:
         """Return the media for a queue item, with its stream URL resolved for this player."""
