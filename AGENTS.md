@@ -78,7 +78,7 @@ Private methods should be at the bottom of the file, public at the top.
 
 ## Branching and PRs
 
-- In this fork (`willvanwazer/music-assistant-server`), use short-lived branches and target `main`. Successful `NAS CI` push runs are picked up automatically by `willvanwazer/nas-stacks`. Production uses one NAS server container on the default ports: UI/API 8095 and streaming 8097. The frontend build is mounted into the backend. The fork overlays the pinned official runtime, retaining its bundled integrations without extracting credentials.
+- In this fork (`willvanwazer/music-assistant-server`), use short-lived branches and target `main`. Successful `NAS CI` push runs are picked up automatically by the Music Assistant workflow in `willvanwazer/infrastructure`; deployment source is `hosts/mcgarry/music-assistant/`. The former `nas-stacks` repository is archived. Read [the infrastructure deployment guide](https://app.notion.com/p/416d3fa515b68181bcbbf9016bbf19a6) before changing deployment behavior. Production uses one NAS server container on the default ports: UI/API 8095 and streaming 8097. The frontend build is mounted into the backend. The fork overlays the pinned official runtime, retaining its bundled integrations without extracting credentials.
 - For contributions to upstream `music-assistant/server`, target `dev`; upstream `stable` is for production releases.
 - PRs labeled `bugfix` + `backport-to-stable` are automatically backported to `stable` — use only for bugs also present in `stable`.
 - Backporting a **schema change** permanently diverges `DB_SCHEMA_VERSION` between the branches and needs an extra dev-side guard migration; see `music_assistant/controllers/music/README.md`.
