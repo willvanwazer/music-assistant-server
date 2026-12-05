@@ -43,3 +43,7 @@ QUEUE_CACHE_TIME: Final[int] = 5
 
 # The command clients read the upcoming items of a Spotify session with.
 QUEUE_COMMAND: Final[str] = "spotify_session/queue"
+
+# The kinds of device, as Spotify types them, that people carry or sit at. One of these
+# sharing its name with a player of ours is not thereby that player.
+PERSONAL_DEVICE_TYPES: Final[frozenset[str]] = frozenset({"computer", "smartphone", "tablet"})

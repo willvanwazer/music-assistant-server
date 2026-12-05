@@ -221,6 +221,19 @@ async def test_a_speaker_with_spotify_built_in_is_not_shown_twice(harness: _Harn
     assert harness.player is None
 
 
+async def test_a_paused_speaker_is_known_by_its_name_after_a_restart(harness: _Harness) -> None:
+    """Test a speaker Spotify still lists as paused is not shown as a session elsewhere."""
+    state = _state(is_playing=False)
+    state["device"].update(id="sonos1", name="Bathroom", type="Speaker")
+    harness.spotify.get_playback_state.return_value = state
+    # freshly started: the speaker is idle and names no source, nothing was seen before
+    harness.speakers = [_speaker("Bathroom")]
+
+    await harness.provider._refresh()
+
+    assert harness.player is None
+
+
 async def test_grouped_speakers_are_recognised_by_what_they_play(harness: _Harness) -> None:
     """Test a group, which Spotify lists under another name, is matched on the title."""
     state = _state()
@@ -415,6 +428,25 @@ async def test_a_speaker_with_spotify_built_in_gets_its_accounts_queue(harness: 
     items = await harness.provider.get_queue("bathroom")
 
     assert [x.title for x in items] == ["Head over Heels", "Broken"]
+
+
+async def test_a_queue_read_before_a_skip_is_read_again(harness: _Harness) -> None:
+    """Test the list follows a skip at once, rather than a moment later."""
+    speaker = _speaker("Bathroom", PlaybackState.PLAYING, "spotify", "Shout")
+    harness.registered["bathroom"] = speaker
+    harness.spotify.get_playback_queue = AsyncMock(return_value=_queue())
+    await harness.provider.get_queue("bathroom")
+
+    # skipped: the speaker is on the next track while the read from before is still kept
+    speaker.state.current_media.title = "Head over Heels"
+    harness.spotify.get_playback_queue.return_value = {
+        "currently_playing": _queue()["queue"][0],
+        "queue": [_queue()["queue"][1]],
+    }
+
+    items = await harness.provider.get_queue("bathroom")
+
+    assert [x.title for x in items] == ["Broken"]
 
 
 async def test_a_speaker_playing_someone_elses_spotify_has_no_queue_here(

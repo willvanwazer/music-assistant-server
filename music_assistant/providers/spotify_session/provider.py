@@ -24,6 +24,7 @@ from .constants import (
     INTERVAL_REFUSED,
     OWN_DEVICE_NAME_PREFIX,
     PAUSED_SESSION_LINGER,
+    PERSONAL_DEVICE_TYPES,
     QUEUE_CACHE_TIME,
     QUEUE_COMMAND,
     SOURCE_SPOTIFY,
@@ -119,13 +120,16 @@ class SpotifySessionProvider(PlayerProvider):
             accounts = [player.spotify_instance_id]
         else:
             accounts = [x.instance_id for x in self._accounts()]
+        media = player.state.current_media
         for instance_id in accounts:
             queue = await self._account_queue(instance_id)
+            if queue is not None and not _is_playing(media, queue.get("currently_playing")):
+                # read before the session moved on to the track the player is on now
+                queue = await self._account_queue(instance_id, fresh=True)
             if queue is None:
                 continue
-            playing = queue.get("currently_playing")
             if not isinstance(player, SpotifySessionPlayer) and not _is_playing(
-                player.state.current_media, playing
+                media, queue.get("currently_playing")
             ):
                 # the speaker plays something else: another account's session
                 continue
@@ -138,6 +142,8 @@ class SpotifySessionProvider(PlayerProvider):
 
     def refresh_soon(self) -> None:
         """Read the sessions again shortly, as after a command changed one."""
+        # what was lined up before the command says nothing about what is now
+        self._queues.clear()
         asyncio.get_running_loop().call_later(COMMAND_SETTLE_TIME, self._wake.set)
 
     async def _watch(self) -> None:
@@ -174,14 +180,15 @@ class SpotifySessionProvider(PlayerProvider):
             if provider.domain == SPOTIFY_DOMAIN and provider.available
         ]
 
-    async def _account_queue(self, instance_id: str) -> dict[str, Any] | None:
+    async def _account_queue(self, instance_id: str, fresh: bool = False) -> dict[str, Any] | None:
         """
         Return an account's queue as Spotify reports it, None when it cannot be read.
 
         :param instance_id: The Spotify provider instance of the account.
+        :param fresh: Whether to read it anew even if it was read a moment ago.
         """
         read_at, queue = self._queues.get(instance_id, (0.0, {}))
-        if time.time() - read_at < QUEUE_CACHE_TIME:
+        if not fresh and time.time() - read_at < QUEUE_CACHE_TIME:
             return queue
         if (spotify := self.spotify_provider(instance_id)) is None:
             return None
@@ -282,10 +289,17 @@ class SpotifySessionProvider(PlayerProvider):
         if session.device_id in self._own_device_ids:
             return True
         title = (session.title or "").casefold()
+        # a phone or a computer may share its name with a player of ours (the app
+        # running on it) and still be somewhere we show nothing of; a speaker by the
+        # name of one of our players is that player, also once it is paused and no
+        # longer says what it was playing
+        by_name_alone = session.device_type.casefold() not in PERSONAL_DEVICE_TYPES
         for player in self.mass.players.all_players(return_unavailable=False):
             if player.provider.instance_id == self.instance_id:
                 continue
             state = player.state
+            if by_name_alone and state.name.casefold() == device_name:
+                return True
             if state.playback_state not in (PlaybackState.PLAYING, PlaybackState.PAUSED):
                 continue
             if SOURCE_SPOTIFY not in (state.active_source or "").casefold():
