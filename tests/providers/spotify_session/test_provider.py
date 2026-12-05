@@ -359,3 +359,91 @@ async def test_a_command_spotify_refuses_fails_the_command(harness: _Harness) ->
 
     with pytest.raises(PlayerCommandFailed):
         await player.pause()
+
+
+def _queue(playing: str = "Shout") -> dict[str, Any]:
+    """
+    Build Spotify's queue object: one track playing and two lined up.
+
+    :param playing: The title of the track playing now.
+    """
+
+    def _track(track_id: str, name: str) -> dict[str, Any]:
+        return {
+            "type": "track",
+            "uri": f"spotify:track:{track_id}",
+            "name": name,
+            "duration_ms": 200000,
+            "artists": [{"name": "Tears for Fears"}],
+            "album": {"name": "Songs from the Big Chair", "images": []},
+        }
+
+    return {
+        "currently_playing": _track("abc", playing),
+        "queue": [_track("def", "Head over Heels"), _track("ghi", "Broken")],
+    }
+
+
+async def test_the_queue_of_a_session_elsewhere_is_what_spotify_lines_up(
+    harness: _Harness,
+) -> None:
+    """Test the room of a session elsewhere lists the account's upcoming tracks, in order."""
+    harness.spotify.get_playback_state.return_value = _state()
+    harness.spotify.get_playback_queue = AsyncMock(return_value=_queue())
+    await harness.provider._refresh()
+
+    items = await harness.provider.get_queue(PLAYER_ID)
+
+    assert [(x.uri, x.title, x.artist) for x in items] == [
+        ("spotify:track:def", "Head over Heels", "Tears for Fears"),
+        ("spotify:track:ghi", "Broken", "Tears for Fears"),
+    ]
+    assert items[0].duration == 200
+
+    # asked again right away, as every client showing the session does: read once
+    await harness.provider.get_queue(PLAYER_ID)
+    harness.spotify.get_playback_queue.assert_awaited_once()
+
+
+async def test_a_speaker_with_spotify_built_in_gets_its_accounts_queue(harness: _Harness) -> None:
+    """Test a speaker of ours playing the account's session lists that account's queue."""
+    speaker = _speaker("Bathroom", PlaybackState.PLAYING, "spotify", "Shout")
+    speaker.state.current_media.uri = "spotify:track:other-id-of-the-same-recording"
+    harness.registered["bathroom"] = speaker
+    harness.spotify.get_playback_queue = AsyncMock(return_value=_queue())
+
+    items = await harness.provider.get_queue("bathroom")
+
+    assert [x.title for x in items] == ["Head over Heels", "Broken"]
+
+
+async def test_a_speaker_playing_someone_elses_spotify_has_no_queue_here(
+    harness: _Harness,
+) -> None:
+    """Test the queue of an account signed in here is not shown for another's session."""
+    harness.registered["bathroom"] = _speaker(
+        "Bathroom", PlaybackState.PLAYING, "spotify", "A Different Song"
+    )
+    harness.spotify.get_playback_queue = AsyncMock(return_value=_queue())
+
+    assert await harness.provider.get_queue("bathroom") == []
+
+
+async def test_a_player_not_playing_from_spotify_has_no_spotify_queue(harness: _Harness) -> None:
+    """Test a player on its own queue, or none at all, is not asked of Spotify."""
+    harness.registered["kitchen"] = _speaker("Kitchen", PlaybackState.PLAYING, "kitchen", "Shout")
+    harness.spotify.get_playback_queue = AsyncMock(return_value=_queue())
+
+    assert await harness.provider.get_queue("kitchen") == []
+    assert await harness.provider.get_queue("gone") == []
+    harness.spotify.get_playback_queue.assert_not_awaited()
+
+
+async def test_an_unreadable_queue_is_an_empty_one(harness: _Harness) -> None:
+    """Test a failure reading the queue shows as nothing lined up, not as an error."""
+    harness.registered["bathroom"] = _speaker("Bathroom", PlaybackState.PLAYING, "spotify", "Shout")
+    harness.spotify.get_playback_queue = AsyncMock(
+        side_effect=ResourceTemporarilyUnavailable("busy")
+    )
+
+    assert await harness.provider.get_queue("bathroom") == []

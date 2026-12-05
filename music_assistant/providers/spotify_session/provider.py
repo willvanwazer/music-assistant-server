@@ -8,8 +8,10 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, cast
 
 from aiohttp import ClientError
+from music_assistant_models.auth import Scope
 from music_assistant_models.enums import PlaybackState, ProviderType
 from music_assistant_models.errors import MediaNotFoundError, MusicAssistantError
+from music_assistant_models.player import PlayerMedia
 
 from music_assistant.models.player_provider import PlayerProvider
 
@@ -22,12 +24,18 @@ from .constants import (
     INTERVAL_REFUSED,
     OWN_DEVICE_NAME_PREFIX,
     PAUSED_SESSION_LINGER,
+    QUEUE_CACHE_TIME,
+    QUEUE_COMMAND,
     SOURCE_SPOTIFY,
+    STARTUP_DELAY,
 )
 from .player import SpotifySessionPlayer
-from .session import SpotifySession, parse_session
+from .session import SpotifySession, parse_item, parse_session
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Any
+
     from music_assistant.providers.spotify.provider import SpotifyProvider
 
 SPOTIFY_DOMAIN = "spotify"
@@ -54,10 +62,16 @@ class SpotifySessionProvider(PlayerProvider):
         self._own_device_ids: set[str] = set()
         # since when each account's session has been paused
         self._paused_since: dict[str, float] = {}
+        # each account's queue as last read, with when that was
+        self._queues: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._unregister_queue_command: Callable[[], None] | None = None
 
     async def loaded_in_mass(self) -> None:
         """Call after the provider has been loaded."""
         await super().loaded_in_mass()
+        self._unregister_queue_command = self.mass.register_api_command(
+            QUEUE_COMMAND, self.get_queue, required_scope=Scope.PLAYERS_READ
+        )
         self._watch_task = self.mass.create_task(self._watch())
 
     async def unload(self, is_removed: bool = False) -> None:
@@ -66,6 +80,9 @@ class SpotifySessionProvider(PlayerProvider):
 
         :param is_removed: Whether the provider is removed from the configuration.
         """
+        if self._unregister_queue_command:
+            self._unregister_queue_command()
+            self._unregister_queue_command = None
         if self._watch_task and not self._watch_task.done():
             self._watch_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -84,12 +101,48 @@ class SpotifySessionProvider(PlayerProvider):
             return None
         return cast("SpotifyProvider", provider)
 
+    async def get_queue(self, player_id: str) -> list[PlayerMedia]:
+        """
+        Return what a player playing from Spotify will play next, in order.
+
+        Works for any player a Spotify account's session is on: the player of a session
+        elsewhere, and a speaker of ours with Spotify built in. Empty for a player that
+        is not playing from Spotify, and for a session of an account that is not signed
+        in here, whose queue cannot be read.
+
+        :param player_id: The player to return the upcoming items of.
+        """
+        player = self.mass.players.get_player(player_id)
+        if player is None or SOURCE_SPOTIFY not in (player.state.active_source or "").casefold():
+            return []
+        if isinstance(player, SpotifySessionPlayer):
+            accounts = [player.spotify_instance_id]
+        else:
+            accounts = [x.instance_id for x in self._accounts()]
+        for instance_id in accounts:
+            queue = await self._account_queue(instance_id)
+            if queue is None:
+                continue
+            playing = queue.get("currently_playing")
+            if not isinstance(player, SpotifySessionPlayer) and not _is_playing(
+                player.state.current_media, playing
+            ):
+                # the speaker plays something else: another account's session
+                continue
+            return [
+                PlayerMedia(**parse_item(item))
+                for item in queue.get("queue") or []
+                if isinstance(item, dict) and item.get("uri")
+            ]
+        return []
+
     def refresh_soon(self) -> None:
         """Read the sessions again shortly, as after a command changed one."""
         asyncio.get_running_loop().call_later(COMMAND_SETTLE_TIME, self._wake.set)
 
     async def _watch(self) -> None:
         """Keep the players in step with what the Spotify accounts are playing."""
+        await asyncio.sleep(STARTUP_DELAY)
         while not self.unloading:
             interval: float = INTERVAL_FAILED
             try:
@@ -103,11 +156,7 @@ class SpotifySessionProvider(PlayerProvider):
 
     async def _refresh(self) -> float:
         """Read every account's session once; return the seconds until the next look."""
-        accounts = [
-            cast("SpotifyProvider", provider)
-            for provider in self.mass.get_providers(ProviderType.MUSIC)
-            if provider.domain == SPOTIFY_DOMAIN and provider.available
-        ]
+        accounts = self._accounts()
         # an account that went away takes its session along
         present = {account.instance_id for account in accounts}
         for instance_id, player in self._session_players.items():
@@ -116,6 +165,33 @@ class SpotifySessionProvider(PlayerProvider):
         if not accounts:
             return INTERVAL_FAILED
         return min([await self._refresh_account(account) for account in accounts])
+
+    def _accounts(self) -> list[SpotifyProvider]:
+        """Return the Spotify provider instances that are there to be asked."""
+        return [
+            cast("SpotifyProvider", provider)
+            for provider in self.mass.get_providers(ProviderType.MUSIC)
+            if provider.domain == SPOTIFY_DOMAIN and provider.available
+        ]
+
+    async def _account_queue(self, instance_id: str) -> dict[str, Any] | None:
+        """
+        Return an account's queue as Spotify reports it, None when it cannot be read.
+
+        :param instance_id: The Spotify provider instance of the account.
+        """
+        read_at, queue = self._queues.get(instance_id, (0.0, {}))
+        if time.time() - read_at < QUEUE_CACHE_TIME:
+            return queue
+        if (spotify := self.spotify_provider(instance_id)) is None:
+            return None
+        try:
+            queue = await spotify.get_playback_queue()
+        except (MusicAssistantError, ClientError, TimeoutError) as err:
+            self.logger.debug("Could not read the queue of %s: %s", spotify.name, err)
+            return None
+        self._queues[instance_id] = (time.time(), queue)
+        return queue
 
     async def _refresh_account(self, spotify: SpotifyProvider) -> float:
         """
@@ -226,3 +302,19 @@ class SpotifySessionProvider(PlayerProvider):
                     self._own_device_ids.add(session.device_id)
                 return True
         return False
+
+
+def _is_playing(media: PlayerMedia | None, item: dict[str, Any] | None) -> bool:
+    """
+    Return whether a player's current media is the item a Spotify account is playing.
+
+    :param media: What the player reports it is playing.
+    :param item: The track or episode the account's queue names as playing now.
+    """
+    if media is None or not item:
+        return False
+    if media.uri and media.uri == item.get("uri"):
+        return True
+    # Spotify hands out the same recording under several ids, so the title decides
+    title = (item.get("name") or "").casefold()
+    return bool(title) and (media.title or "").casefold() == title

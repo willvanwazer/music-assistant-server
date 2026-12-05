@@ -371,6 +371,26 @@ def test_spotify_without_container_id_retains_transport_controls(
     assert player._attr_playback_state in (PlaybackState.PLAYING, PlaybackState.PAUSED)
 
 
+def test_spotify_under_an_unknown_service_id_is_still_the_spotify_source() -> None:
+    """Test a speaker naming Spotify by another service id lists the source it reports."""
+    player, _ = _speaker_reporting_paused_spotify()
+    group = cast("MagicMock", player.client.player.group)
+    group.active_service = "3079"
+    group.container_type = "album"
+    group.playback_state = SonosPlayBackState.PLAYBACK_STATE_PLAYING
+    group.playback_metadata["container"] = {
+        "type": "album",
+        "name": "Who's the Clown?",
+        "service": {"id": "3079", "name": "Spotify"},
+    }
+
+    player.on_player_event(None)
+
+    # the id clients look the source up by, not the service's display name
+    assert player._attr_active_source == SOURCE_SPOTIFY
+    assert SOURCE_SPOTIFY in [x.id for x in player._attr_source_list]
+
+
 def test_the_player_coordinates_the_announcement_start() -> None:
     """Test a group announcement may be fanned out: the audio clips are fired together."""
     player, _ = _make_player()

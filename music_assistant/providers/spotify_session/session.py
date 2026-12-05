@@ -50,9 +50,7 @@ def parse_session(state: dict[str, Any] | None) -> SpotifySession | None:
     if not (device_name := device.get("name")):
         return None
     item = state.get("item") if isinstance(state.get("item"), dict) else None
-    session: dict[str, Any] = {}
-    if item:
-        session = _parse_episode(item) if item.get("type") == "episode" else _parse_track(item)
+    session = parse_item(item) if item else {}
     volume = device.get("volume_percent")
     return SpotifySession(
         device_id=device.get("id"),
@@ -65,6 +63,15 @@ def parse_session(state: dict[str, Any] | None) -> SpotifySession | None:
         repeat=_REPEAT_MODES.get(state.get("repeat_state", "")),
         **session,
     )
+
+
+def parse_item(item: dict[str, Any]) -> dict[str, Any]:
+    """
+    Return what a track or episode item says about itself, as the fields of a media.
+
+    :param item: A track or episode object of the Web API.
+    """
+    return _parse_episode(item) if item.get("type") == "episode" else _parse_track(item)
 
 
 def _parse_track(item: dict[str, Any]) -> dict[str, Any]:

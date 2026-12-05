@@ -90,6 +90,16 @@ class SonosQueueWindow:
 REPORTED_ERROR_HISTORY = 16
 
 
+def _service_name(container: Container | None) -> str:
+    """
+    Return the name of the service a container plays from, empty when it names none.
+
+    :param container: The container the speaker reports it is playing from.
+    """
+    service = container.get("service") if container else None
+    return (service.get("name") if service else None) or ""
+
+
 class SonosPlayer(Player):
     """Holds the details of the (discovered) Sonosplayer."""
 
@@ -802,7 +812,13 @@ class SonosPlayer(Player):
             # add radio to source list if not yet there
             if SOURCE_RADIO not in [x.id for x in self._attr_source_list]:
                 self._attr_source_list.append(PLAYER_SOURCE_MAP[SOURCE_RADIO])
-        elif active_service == MusicService.SPOTIFY or container_type == "spotify.connect":
+        elif (
+            active_service == MusicService.SPOTIFY
+            or container_type == "spotify.connect"
+            # speakers also report Spotify under other service ids than the one known
+            # here; the name is what they all agree on
+            or _service_name(container).casefold() == SOURCE_SPOTIFY
+        ):
             self._attr_active_source = SOURCE_SPOTIFY
             # add spotify to source list if not yet there
             if SOURCE_SPOTIFY not in [x.id for x in self._attr_source_list]:

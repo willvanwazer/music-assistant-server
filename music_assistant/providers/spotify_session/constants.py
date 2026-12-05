@@ -31,3 +31,15 @@ OWN_DEVICE_NAME_PREFIX: Final[str] = "Music Assistant"
 # paused session for as long as the app behind it lives, which would leave a silent
 # room in the list for hours; it comes back the moment the session plays again.
 PAUSED_SESSION_LINGER: Final[int] = 600
+
+# How long after loading the first look waits, in seconds. Our own speakers need a
+# moment to come up and say what they play; looked at before that, a session on one
+# of them reads as one on a device we do not know.
+STARTUP_DELAY: Final[int] = 20
+
+# How long an account's queue is kept before it is asked for again, in seconds. Every
+# client showing the session asks on every track change, and all get the same answer.
+QUEUE_CACHE_TIME: Final[int] = 5
+
+# The command clients read the upcoming items of a Spotify session with.
+QUEUE_COMMAND: Final[str] = "spotify_session/queue"

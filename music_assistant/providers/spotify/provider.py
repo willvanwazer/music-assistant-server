@@ -1137,6 +1137,15 @@ class SpotifyProvider(MusicProvider):
         state = await self._get_data("me/player", additional_types="track,episode")
         return state or None
 
+    async def get_playback_queue(self) -> dict[str, Any]:
+        """
+        Return what the account is playing and what it will play next.
+
+        The answer is Spotify's own queue object: the item playing now and the ones
+        lined up after it, on whichever device the account is active.
+        """
+        return await self._get_data("me/player/queue")
+
     async def control_playback(
         self, command: str, device_id: str | None = None, **params: str | int
     ) -> None:
